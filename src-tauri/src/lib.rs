@@ -3,6 +3,7 @@ mod history;
 mod tray;
 mod tts;
 
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -16,6 +17,13 @@ pub struct AppState {
     // Read Aloud state
     pub selected_voice_id: Mutex<String>,
     pub cached_voices: Mutex<Vec<tts::VoiceInfo>>,
+    /// Read-aloud playback rate (1.0, 1.25, 1.5 or 2.0), applied in the player.
+    pub readaloud_speed: Mutex<f64>,
+    /// Bumped on every read-aloud start/stop; in-flight TTS streams from an
+    /// older session see the mismatch and bail.
+    pub tts_session: AtomicU64,
+    /// Shared HTTP client so ElevenLabs requests reuse pooled connections.
+    pub http: reqwest::Client,
     // A shortcut action ("toggle-recording"/"toggle-readaloud") stashed while a
     // missing overlay is rebuilt, then pulled by the overlay once it mounts.
     pub pending_action: Mutex<Option<String>>,
@@ -55,6 +63,9 @@ pub fn run() {
             was_media_playing: Mutex::new(false),
             selected_voice_id: Mutex::new(String::new()),
             cached_voices: Mutex::new(Vec::new()),
+            readaloud_speed: Mutex::new(1.0),
+            tts_session: AtomicU64::new(0),
+            http: tts::build_http_client(),
             pending_action: Mutex::new(None),
         })
         .setup(|app| {
@@ -65,9 +76,13 @@ pub fn run() {
                 if let Some(voice_id) = load_voice_from_config(&config_dir) {
                     *app.state::<AppState>().selected_voice_id.lock().unwrap() = voice_id;
                 }
+                if let Some(speed) = load_speed_from_config(&config_dir) {
+                    *app.state::<AppState>().readaloud_speed.lock().unwrap() = speed;
+                }
             }
 
             tray::setup_tray(app)?;
+            tts::warm_connection(app.handle());
 
             // Closing either window (main's traffic-light button, or Cmd+W on
             // the undecorated overlay) must HIDE it, not destroy it. A
@@ -102,7 +117,10 @@ pub fn run() {
             tts::list_voices,
             tts::get_selected_voice,
             tts::set_selected_voice,
-            tts::cache_tts_chunk,
+            tts::get_readaloud_speed,
+            tts::begin_tts_session,
+            tts::cancel_tts,
+            tts::stream_tts_chunk,
             history::save_transcription,
             history::save_readaloud,
             history::get_history,
@@ -133,6 +151,30 @@ fn load_voice_from_config(config_dir: &std::path::Path) -> Option<String> {
         None
     } else {
         Some(voice_id)
+    }
+}
+
+fn load_speed_from_config(config_dir: &std::path::Path) -> Option<f64> {
+    let contents = std::fs::read_to_string(config_dir.join("config.json")).ok()?;
+    let config: serde_json::Value = serde_json::from_str(&contents).ok()?;
+    let speed = config["readaloud_speed"].as_f64()?;
+    tts::READALOUD_SPEEDS.contains(&speed).then_some(speed)
+}
+
+/// Set one key in config.json, keeping the rest of the file.
+pub fn persist_config_value(app: &tauri::AppHandle, key: &str, value: serde_json::Value) {
+    let Ok(config_dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let config_path = config_dir.join("config.json");
+    let mut config: serde_json::Value = std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    config[key] = value;
+    if let Ok(contents) = serde_json::to_string_pretty(&config) {
+        let _ = std::fs::create_dir_all(&config_dir);
+        let _ = std::fs::write(&config_path, contents);
     }
 }
 
@@ -252,6 +294,9 @@ pub async fn handle_toggle(app: &tauri::AppHandle) {
 }
 
 pub async fn handle_readaloud_toggle(app: &tauri::AppHandle) {
+    // Start the TCP/TLS handshake now, while the overlay is still coming up,
+    // so the first TTS request lands on a ready connection.
+    tts::warm_connection(app);
     let Some((_, was_built)) = show_overlay_window(app).await else {
         return;
     };

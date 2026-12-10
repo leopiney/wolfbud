@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { writeText, readText } from "@tauri-apps/plugin-clipboard-manager";
 import RecordingDot from "./components/RecordingDot.vue";
 import WolfBadge from "./components/WolfBadge.vue";
@@ -101,6 +102,7 @@ const {
   prev,
   next,
   cleanup: readaloudCleanup,
+  setSpeed: setReadaloudSpeed,
 } = useReadAloud();
 
 // ── Scribe actions ───────────────────────────────────────────────────────────
@@ -351,6 +353,11 @@ useTauriEvents("show-setup", () => {
 // the next shortcut press starts clean instead of stopping a phantom session.
 useTauriEvents("overlay-hidden", () => {
   forceResetState();
+});
+// Tray "Read Aloud Speed" — carries the new rate as its payload.
+const unlistenSpeed = listen<number>("readaloud-speed", (e) => setReadaloudSpeed(e.payload));
+onUnmounted(() => {
+  unlistenSpeed.then((fn) => fn());
 });
 // Tray "Reset / Recover" — full teardown.
 useTauriEvents("reset-overlay", async () => {

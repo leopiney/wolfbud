@@ -13,7 +13,7 @@
 Wolfbud is a macOS menubar app that gives you **speech-to-text** and **text-to-speech** from anywhere on your Mac. It uses the [ElevenLabs](https://elevenlabs.io) Scribe v3 Live model for transcription, through your own API key.
 
 - **Speech-to-Text** — Press **⌘ Shift Space** to start recording, speak, then press **⌘ Shift Space** again to stop. The transcript is pasted directly into the active app using the ElevenLabs Scribe v3 Live API. As you speak, names, tools, file names, sections and other key terms are highlighted inline and collected as chips, and those annotations are kept in your history.
-- **Text-to-Speech** — Copy any text to your clipboard and have it read aloud using ElevenLabs voices.
+- **Text-to-Speech** — Copy any text to your clipboard and have it read aloud using ElevenLabs voices and the low-latency Eleven v4 Turbo model.
 
 <p align="center">
   <img src="docs/screenshot.png" width="600" alt="Wolfbud overlay showing live transcription while a YouTube video plays" />

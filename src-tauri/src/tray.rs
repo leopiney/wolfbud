@@ -8,13 +8,14 @@ use tauri::{Emitter, Manager};
 use crate::tts::VoiceInfo;
 use crate::AppState;
 
-/// Five well-known ElevenLabs premade voices as defaults (before API fetch).
+/// Current ElevenLabs premade voices (available on every account) that read
+/// long-form text well with Eleven v4 Turbo. The first entry is the default.
 const DEFAULT_VOICES: &[(&str, &str)] = &[
-    ("21m00Tcm4TlvDq8ikWAM", "Rachel"),
-    ("29vD33N1CtxCmqQRPOHJ", "Drew"),
-    ("EXAVITQu4vr4xnSDxMaL", "Sarah"),
-    ("ErXwobaYiN019PkySvjV", "Antoni"),
-    ("MF3mGyEYCl7XYWbV9V6O", "Emily"),
+    (crate::tts::DEFAULT_VOICE_ID, "George"),
+    ("Xb7hH8MSUJpSbSDYk0k2", "Alice"),
+    ("XrExE9yKIg1WjnnlVkGX", "Matilda"),
+    ("nPczCjzI2devNBz1zQrb", "Brian"),
+    ("cjVigY5qzO86Huf0OWal", "Eric"),
 ];
 
 pub struct TrayState {
@@ -24,6 +25,12 @@ pub struct TrayState {
     pub media_item: CheckMenuItem<tauri::Wry>,
     #[allow(dead_code)]
     pub voice_submenu: Submenu<tauri::Wry>,
+    pub speed_items: Vec<(f64, CheckMenuItem<tauri::Wry>)>,
+}
+
+/// Menu label for a read-aloud speed: 1.0 → "1×", 1.25 → "1.25×".
+fn speed_label(speed: f64) -> String {
+    format!("{speed}×")
 }
 
 /// Returns the tray status-line label for the current overlay activity.
@@ -74,6 +81,18 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     // Build voice submenu with defaults
     let voice_submenu = build_voice_submenu(app, &selected_voice)?;
 
+    let selected_speed = *app.state::<AppState>().readaloud_speed.lock().unwrap();
+    let mut speed_builder = SubmenuBuilder::with_id(app, "speed_menu", "Read Aloud Speed");
+    let mut speed_items = Vec::new();
+    for speed in crate::tts::READALOUD_SPEEDS {
+        let item = CheckMenuItemBuilder::with_id(format!("speed_{speed}"), speed_label(speed))
+            .checked(speed == selected_speed)
+            .build(app)?;
+        speed_builder = speed_builder.item(&item);
+        speed_items.push((speed, item));
+    }
+    let speed_submenu = speed_builder.build()?;
+
     let duck_item = CheckMenuItemBuilder::with_id("duck_volume", "Duck volume while recording")
         .checked(true)
         .build(app)?;
@@ -108,6 +127,7 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &recordings_item,
             &sep2,
             &voice_submenu,
+            &speed_submenu,
             &sep3,
             &duck_item,
             &media_item,
@@ -123,6 +143,7 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         duck_item: duck_item.clone(),
         media_item: media_item.clone(),
         voice_submenu: voice_submenu.clone(),
+        speed_items,
     });
 
     TrayIconBuilder::new()
@@ -131,6 +152,21 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| {
             let app_state = app.state::<AppState>();
             let id = event.id.as_ref();
+
+            if let Some(speed) = id
+                .strip_prefix("speed_")
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                *app_state.readaloud_speed.lock().unwrap() = speed;
+                // macOS toggles the clicked item itself; make it a radio group.
+                for (item_speed, item) in &app.state::<TrayState>().speed_items {
+                    let _ = item.set_checked(*item_speed == speed);
+                }
+                crate::persist_config_value(app, "readaloud_speed", speed.into());
+                // Applies immediately, even to a read-aloud already playing.
+                let _ = app.emit("readaloud-speed", speed);
+                return;
+            }
 
             // Check if this is a voice selection event
             if let Some(voice_id) = id.strip_prefix("voice_") {
